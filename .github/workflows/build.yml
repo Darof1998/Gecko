@@ -16,6 +16,12 @@ jobs:
     steps:
       - name: checkout
         uses: actions/checkout@v4
+        with:
+          # Fetch by the branch/PR ref rather than the raw commit SHA.
+          # The default SHA-only fetch has returned "couldn't find remote ref"
+          # for this repository even though the commit is on main.
+          ref: ${{ github.ref }}
+          fetch-depth: 0
 
       - name: setup xcode
         uses: maxim-lobanov/setup-xcode@v1
