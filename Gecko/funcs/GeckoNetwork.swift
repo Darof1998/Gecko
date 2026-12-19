@@ -1,10 +1,7 @@
 import Foundation
 import Combine
 
-// Gecko's network-side utilities, reimplemented as public HTTPS checks for
-// the open-source build. The paid app used its own thd-api.com backend; these
-// versions do not need a licence and do not call the vendor.
-
+/// Public IP and geolocation metadata returned by network intelligence checks.
 struct GeckoIPInfo: Equatable {
     var ip: String
     var country: String? = nil
@@ -139,7 +136,7 @@ final class GeckoNetworkModel: ObservableObject {
                 }
             }
 
-            guard let info = found else {
+            guard var info = found else {
                 throw lastError ?? GeckoNetworkError.noPublicIP
             }
             publicIP = info.ip
@@ -162,11 +159,12 @@ final class GeckoNetworkModel: ObservableObject {
         }
     }
 
-    /// Optional IPQS server-side IP reputation. Kameleon carried IPQS fraud
-    /// score / proxy / VPN / Tor fields; the user supplies their own IPQS key.
+    private static let pathSegmentAllowed = CharacterSet.urlPathAllowed.subtracting(CharacterSet(charactersIn: "/"))
+
+    /// Optional IPQS server-side IP reputation using a user-supplied IPQS API key.
     private func ipqsLookup(ip: String, key: String) async throws -> [String: Any] {
-        guard let encodedKey = key.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed),
-              let encodedIP = ip.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed),
+        guard let encodedKey = key.addingPercentEncoding(withAllowedCharacters: Self.pathSegmentAllowed),
+              let encodedIP = ip.addingPercentEncoding(withAllowedCharacters: Self.pathSegmentAllowed),
               let url = URL(string: "https://ipqualityscore.com/api/json/ip/\(encodedKey)/\(encodedIP)?strictness=1&allow_public_access_points=true") else {
             throw GeckoNetworkError.badResponse
         }
@@ -196,8 +194,6 @@ final class GeckoNetworkModel: ObservableObject {
                 throw GeckoNetworkError.badDNSID
             }
 
-            // Each failed request still makes the system resolver ask bash.ws
-            // for <n>.<id>.bash.ws, which is what the test records.
             for n in 1...5 {
                 if let url = URL(string: "https://\(n).\(id).bash.ws/") {
                     _ = try? await dnsSession.data(from: url)
@@ -258,7 +254,9 @@ final class GeckoNetworkModel: ObservableObject {
                    !text.isEmpty, !text.contains("<") {
                     return text
                 }
-            } catch { /* try the next echo service */ }
+            } catch {
+                continue
+            }
         }
         throw GeckoNetworkError.noPublicIP
     }
