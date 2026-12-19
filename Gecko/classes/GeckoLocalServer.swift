@@ -26,10 +26,12 @@ final class GeckoLocalServer: ObservableObject {
         let body: [String: Any]
     }
 
+    private static let maxHeaderBytes = 16 * 1024
+    private static let maxBodyBytes = 64 * 1024
+
     private init() {}
 
-    // MARK: - Listener
-
+    /// Starts the TCP listener on the configured port if it is not already active.
     func start() {
         DispatchQueue.main.async {
             guard self.listener == nil else { return }
@@ -38,17 +40,23 @@ final class GeckoLocalServer: ObservableObject {
                 parameters.allowLocalEndpointReuse = true
                 guard let port = NWEndpoint.Port(rawValue: self.port) else { return }
                 let listener = try NWListener(using: parameters, on: port)
-                listener.stateUpdateHandler = { [weak self] state in
+                listener.stateUpdateHandler = { [weak self, weak listener] state in
                     DispatchQueue.main.async {
+                        guard let self, let listener, self.listener === listener else { return }
                         switch state {
                         case .ready:
-                            self?.isRunning = true
-                            self?.lastError = nil
+                            self.isRunning = true
+                            self.lastError = nil
                         case .failed(let error):
-                            self?.isRunning = false
-                            self?.lastError = error.localizedDescription
+                            listener.stateUpdateHandler = nil
+                            listener.cancel()
+                            self.listener = nil
+                            self.isRunning = false
+                            self.lastError = error.localizedDescription
                         case .cancelled:
-                            self?.isRunning = false
+                            listener.stateUpdateHandler = nil
+                            self.listener = nil
+                            self.isRunning = false
                         default:
                             break
                         }
@@ -60,28 +68,50 @@ final class GeckoLocalServer: ObservableObject {
                 self.listener = listener
                 listener.start(queue: self.queue)
             } catch {
+                self.listener = nil
                 self.lastError = error.localizedDescription
                 self.isRunning = false
             }
         }
     }
 
-    // MARK: - HTTP framing
-
+    /// Accepts an incoming TCP connection and begins reading an HTTP request.
     private func accept(_ connection: NWConnection) {
         connection.start(queue: queue)
         receive(connection, Data())
     }
 
+    /// Incrementally reads and validates an HTTP/1.1 request with bounded header and body sizes.
     private func receive(_ connection: NWConnection, _ buffer: Data) {
-        connection.receive(minimumIncompleteLength: 1, maximumLength: 65536) { [weak self] data, _, isComplete, _ in
+        connection.receive(minimumIncompleteLength: 1, maximumLength: 65536) { [weak self] data, _, isComplete, error in
             guard let self else { connection.cancel(); return }
-            var accumulated = buffer
-            if let data { accumulated.append(data) }
+            if error != nil {
+                connection.cancel()
+                return
+            }
 
-            guard let separator = accumulated.range(of: Data("\r\n\r\n".utf8)) else {
-                if isComplete { self.send(connection, status: 400, object: ["error": "incomplete request"]) }
-                else { self.receive(connection, accumulated) }
+            var accumulated = buffer
+            if let data, !data.isEmpty {
+                accumulated.append(data)
+            } else if !isComplete {
+                connection.cancel()
+                return
+            }
+
+            let headerDelimiter = Data("\r\n\r\n".utf8)
+            guard let separator = accumulated.range(of: headerDelimiter) else {
+                if accumulated.count > Self.maxHeaderBytes {
+                    self.send(connection, status: 431, object: ["error": "request headers too large"])
+                } else if isComplete {
+                    self.send(connection, status: 400, object: ["error": "incomplete request"])
+                } else {
+                    self.receive(connection, accumulated)
+                }
+                return
+            }
+
+            if separator.lowerBound > Self.maxHeaderBytes {
+                self.send(connection, status: 431, object: ["error": "request headers too large"])
                 return
             }
 
@@ -96,17 +126,39 @@ final class GeckoLocalServer: ObservableObject {
 
             let method = String(firstParts[0]).uppercased()
             let path = firstParts[1].split(separator: "?", maxSplits: 1).first.map(String.init) ?? "/"
-            var contentLength = 0
+            var parsedContentLength: Int?
             for line in lines.dropFirst() {
                 if line.lowercased().hasPrefix("content-length:") {
-                    contentLength = Int(line.split(separator: ":", maxSplits: 1).last?.trimmingCharacters(in: .whitespaces) ?? "") ?? 0
+                    let rawLength = line.split(separator: ":", maxSplits: 1).last?.trimmingCharacters(in: .whitespaces) ?? ""
+                    guard let value = Int(rawLength), value >= 0 else {
+                        self.send(connection, status: 400, object: ["error": "invalid content-length"])
+                        return
+                    }
+                    if let existing = parsedContentLength, existing != value {
+                        self.send(connection, status: 400, object: ["error": "conflicting content-length"])
+                        return
+                    }
+                    parsedContentLength = value
                 }
             }
 
+            let contentLength = parsedContentLength ?? 0
+            if contentLength > Self.maxBodyBytes {
+                self.send(connection, status: 413, object: ["error": "payload too large"])
+                return
+            }
+
             let bodyBytes = accumulated[separator.upperBound...]
+            if bodyBytes.count > Self.maxBodyBytes && contentLength == 0 {
+                self.send(connection, status: 413, object: ["error": "payload too large"])
+                return
+            }
             guard bodyBytes.count >= contentLength else {
-                if isComplete { self.send(connection, status: 400, object: ["error": "incomplete body"]) }
-                else { self.receive(connection, accumulated) }
+                if isComplete {
+                    self.send(connection, status: 400, object: ["error": "incomplete body"])
+                } else {
+                    self.receive(connection, accumulated)
+                }
                 return
             }
 
@@ -125,6 +177,7 @@ final class GeckoLocalServer: ObservableObject {
         }
     }
 
+    /// Serializes a JSON response and sends it with HTTP/1.1 framing before closing the connection.
     private func send(_ connection: NWConnection, status: Int, object: [String: Any]) {
         let reason: String
         switch status {
@@ -134,6 +187,8 @@ final class GeckoLocalServer: ObservableObject {
         case 404: reason = "Not Found"
         case 405: reason = "Method Not Allowed"
         case 409: reason = "Conflict"
+        case 413: reason = "Payload Too Large"
+        case 431: reason = "Request Header Fields Too Large"
         case 500: reason = "Internal Server Error"
         default: reason = "OK"
         }
@@ -154,24 +209,26 @@ final class GeckoLocalServer: ObservableObject {
         })
     }
 
-    // MARK: - Routing
-
+    /// Routes a parsed HTTP request to its corresponding local API handler.
     @MainActor
     private func route(_ request: HTTPRequest, connection: NWConnection) async {
-        // /api/v1/* is an alias for the root Kameleon-style paths.
         var path = request.path
-        if path.hasPrefix("/api/v1") { path = String(path.dropFirst(7)) }
+        if path == "/api/v1" {
+            path = "/"
+        } else if path.hasPrefix("/api/v1/") {
+            path = String(path.dropFirst(7))
+        }
         if path.isEmpty { path = "/" }
 
         switch (request.method, path) {
         case ("GET", "/"):
             send(connection, status: 200, object: docs())
-        case ("GET", "/ping"), ("GET", "/api/v1/health"), ("GET", "/health"):
+        case ("GET", "/ping"), ("GET", "/health"):
             send(connection, status: 200, object: ["ok": true, "version": "BETA v1", "service": "Gecko Device API"])
         case ("GET", "/status"):
             send(connection, status: 200, object: statusObject())
 
-        case ("GET", "/containers"), ("GET", "/api/v1/containers"):
+        case ("GET", "/containers"):
             send(connection, status: 200, object: ["containers": containerRows(), "active_container_id": GeckoContainerStore.shared.activeContainerID ?? NSNull()])
 
         case ("POST", "/containers/switch"):
@@ -240,7 +297,9 @@ final class GeckoLocalServer: ObservableObject {
         case ("POST", "/rotate"):
             let model = GeckoNetworkModel()
             await model.rotateProxy()
-            send(connection, status: 200, object: ["ok": model.rotationStatus.hasPrefix("rotated"), "status": model.rotationStatus])
+            let ok = model.rotationStatus.hasPrefix("rotated")
+            let statusCode = ok ? 200 : (model.rotationStatus.contains("URL") ? 400 : 500)
+            send(connection, status: statusCode, object: ["ok": ok, "status": model.rotationStatus])
 
         case ("GET", "/ipintel"):
             await ipintel(connection: connection)
