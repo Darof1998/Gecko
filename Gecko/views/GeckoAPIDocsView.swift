@@ -26,7 +26,7 @@ struct GeckoAPIDocsView: View {
 
     var body: some View {
         List {
-            Section("Device API") {
+            Section {
                 LabeledContent("Port", value: "\(server.port)")
                 LabeledContent("State", value: server.isRunning ? "Running" : "Stopped")
                 if let error = server.lastError {
@@ -34,6 +34,8 @@ struct GeckoAPIDocsView: View {
                 }
                 Button("Start Device API") { server.start() }
                     .disabled(server.isRunning)
+            } header: {
+                Text("Device API")
             } footer: {
                 Text("Open http://<your-iPhone-IP>:\(server.port)/ping from another device on the same Wi-Fi, or http://localhost:\(server.port) on-device. Gecko has no licence gate.")
             }
@@ -48,13 +50,15 @@ struct GeckoAPIDocsView: View {
                 }
             }
 
-            Section("Examples") {
+            Section {
                 Text("curl http://<iPhone-IP>:\(server.port)/status")
                     .font(.system(.caption, design: .monospaced)).textSelection(.enabled)
                 Text("curl -X POST http://<iPhone-IP>:\(server.port)/containers/switch -H 'Content-Type: application/json' -d '{\"id\":\"…\"}'")
                     .font(.system(.caption, design: .monospaced)).textSelection(.enabled)
                 Text("curl -X POST http://<iPhone-IP>:\(server.port)/gps/start -H 'Content-Type: application/json' -d '{\"lat\":41.3874,\"lon\":2.1686}'")
                     .font(.system(.caption, design: .monospaced)).textSelection(.enabled)
+            } header: {
+                Text("Examples")
             } footer: {
                 Text("Kameleon's paid build exposed this local API only after licence activation. Gecko's is open; destructive calls such as /spoof still require the kernel engine and VFS to be ready.")
             }
