@@ -233,6 +233,14 @@ struct GeckoHomeView: View {
                 }
 
                 NavigationLink {
+                    GeckoContainersView()
+                } label: {
+                    actionCard(icon: "square.stack.3d.up.fill", title: "Containers",
+                               subtitle: "Cross-app identities",
+                               tint: Color(red: 0.96, green: 0.56, blue: 0.78))
+                }
+
+                NavigationLink {
                     GeckoNetworkToolsView()
                 } label: {
                     actionCard(icon: "globe.americas.fill", title: "Network",
@@ -251,6 +259,13 @@ struct GeckoHomeView: View {
                 } label: {
                     actionCard(icon: "wrench.and.screwdriver.fill", title: "Tools",
                                subtitle: "Files · tweaks", tint: Color(red: 0.72, green: 0.62, blue: 1.0))
+                }
+
+                NavigationLink {
+                    GeckoAPIDocsView()
+                } label: {
+                    actionCard(icon: "server.rack", title: "Local API",
+                               subtitle: "Port 8080 · device API", tint: Color(red: 0.47, green: 0.82, blue: 1.0))
                 }
             }
         }

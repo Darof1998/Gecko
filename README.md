@@ -12,12 +12,16 @@ closed-source Kameleon app.
   - Hinge, Tinder, Snapchat, Instagram, OKCupid, Reddit
   - Badoo, Feeld, TikTok, Threads, Vinted, Meta
   - keychain, container, AppGroup, TCC, cookies, MobileGestalt and IDFV handling
+- **Containers** — Kameleon-style cross-app identity groups. A named container maps one saved profile per selected app; you can keep several containers for the same app and switch the whole group. Switching restores each app's saved state and checkpoints the active state first.
 - **Network** tools:
   - public IP intelligence (country, city, ISP, ASN)
   - identity-country coherence check
   - DNS leak test via `bash.ws`
   - proxy rotation with egress verification
+  - optional IPQS fraud-score / proxy / VPN / Tor lookup using your own API key
 - **Location**: GPS spoofing through CoreLocation's `CLSimulationManager`
+- **Device API**: Kameleon-style HTTP API on port 8080 (`/ping`, `/status`, `/spoof`, containers, GPS, `/ipintel`, `/ipintel/dns`, `/rotate/*`) with an in-app API-docs screen
+
 - File manager, MobileGestalt editor, font/tweak tools, JIT, OTA helpers and the
   rest of the LARA engine
 - full-screen **Gecko** dashboard with engine status, quick actions and system
@@ -50,6 +54,11 @@ enough. Set your own development team if building from Xcode.
 3. Let Gecko download a matching kernelcache, or import one in Settings.
 4. Open **Profiles** to save/switch/nuke app identities.
 5. Network tools and GPS are available from the home screen.
+6. For cross-app containers: save one or more profiles per app first, open
+   **Containers → New Container**, pick one profile per app (or tap **Use
+   Currently Active Profiles**) and name the group. **Switch** restores all
+   apps in that group; create another container to keep a second group for the
+   same app.
 
 Upstream LARA's supported range is iOS 17.1–18.7.1 and iOS 26.0–26.0.1, with
 M5/A19 excluded. Older 16.x versions are untested.

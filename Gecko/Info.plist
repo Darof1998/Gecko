@@ -22,5 +22,7 @@
 	<string>Used to show your current location and to apply a simulated GPS position.</string>
 	<key>NSLocationAlwaysAndWhenInUseUsageDescription</key>
 	<string>Used to keep a simulated GPS position while the app is in the background.</string>
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>Gecko serves a read-only local status API on port 8080 for devices on your Wi-Fi.</string>
 </dict>
 </plist>

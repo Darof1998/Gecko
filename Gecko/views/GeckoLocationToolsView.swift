@@ -73,6 +73,7 @@ struct GeckoLocationToolsView: View {
         }
         let rc = gecko_locationsim_start(lat, lon)
         if rc == 0 {
+            GeckoLocalServer.shared.gpsActive = true
             status = "Location spoofed to \(lat), \(lon)"
         } else {
             status = "GPS spoof failed (\(rc)): \(String(cString: gecko_locationsim_last_error()))"
@@ -81,6 +82,7 @@ struct GeckoLocationToolsView: View {
 
     private func stop() {
         let rc = gecko_locationsim_stop()
+        if rc == 0 { GeckoLocalServer.shared.gpsActive = false }
         status = rc == 0 ? "Simulation stopped" : "Stop failed (\(rc)): \(String(cString: gecko_locationsim_last_error()))"
     }
 

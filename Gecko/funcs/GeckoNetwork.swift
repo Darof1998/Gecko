@@ -15,6 +15,11 @@ struct GeckoIPInfo: Equatable {
     var asn: String? = nil
     var latitude: Double? = nil
     var longitude: Double? = nil
+    var fraudScore: Int? = nil
+    var ipqsProxy: Bool? = nil
+    var ipqsVPN: Bool? = nil
+    var ipqsTor: Bool? = nil
+    var ipqsRecentAbuse: Bool? = nil
 }
 
 struct GeckoDNSResolver: Identifiable, Equatable {
@@ -61,6 +66,7 @@ final class GeckoNetworkModel: ObservableObject {
     @Published var publicIP: String = "—"
     @Published var ipInfo: GeckoIPInfo?
     @Published var expectedCountry: String = ""
+    @Published var ipqsKey: String = UserDefaults.standard.string(forKey: "gecko.ipqs.key") ?? ""
     @Published var dnsReport: GeckoDNSLeakReport?
     @Published var rotateURL: String = UserDefaults.standard.string(forKey: "gecko.rotate.url") ?? ""
     @Published var rotationStatus: String = ""
@@ -138,10 +144,38 @@ final class GeckoNetworkModel: ObservableObject {
             }
             publicIP = info.ip
             ipInfo = info
+            let key = ipqsKey.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !key.isEmpty {
+                UserDefaults.standard.set(key, forKey: "gecko.ipqs.key")
+                if let scored = try? await ipqsLookup(ip: info.ip, key: key) {
+                    info.fraudScore = (scored["fraud_score"] as? NSNumber)?.intValue
+                    info.ipqsProxy = scored["proxy"] as? Bool
+                    info.ipqsVPN = scored["vpn"] as? Bool
+                    info.ipqsTor = scored["tor"] as? Bool
+                    info.ipqsRecentAbuse = scored["recent_abuse"] as? Bool
+                    ipInfo = info
+                }
+            }
             status = "IP intelligence refreshed"
         } catch {
             status = "IP lookup failed: \(error.localizedDescription)"
         }
+    }
+
+    /// Optional IPQS server-side IP reputation. Kameleon carried IPQS fraud
+    /// score / proxy / VPN / Tor fields; the user supplies their own IPQS key.
+    private func ipqsLookup(ip: String, key: String) async throws -> [String: Any] {
+        guard let encodedKey = key.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed),
+              let encodedIP = ip.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed),
+              let url = URL(string: "https://ipqualityscore.com/api/json/ip/\(encodedKey)/\(encodedIP)?strictness=1&allow_public_access_points=true") else {
+            throw GeckoNetworkError.badResponse
+        }
+        let data = try await fetch(url)
+        guard let object = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+              object["success"] as? Bool == true else {
+            throw GeckoNetworkError.badResponse
+        }
+        return object
     }
 
     /// Public DNS-leak test using bash.ws (no vendor session required).

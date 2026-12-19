@@ -28,6 +28,19 @@ struct GeckoNetworkToolsView: View {
                     if let asn = info.asn {
                         LabeledContent("ASN", value: asn)
                     }
+                    if let score = info.fraudScore {
+                        LabeledContent("IPQS fraud score", value: "\(score)/100")
+                    }
+                    if info.ipqsProxy == true || info.ipqsVPN == true || info.ipqsTor == true || info.ipqsRecentAbuse == true {
+                        Text([
+                            info.ipqsProxy == true ? "proxy" : nil,
+                            info.ipqsVPN == true ? "VPN" : nil,
+                            info.ipqsTor == true ? "Tor" : nil,
+                            info.ipqsRecentAbuse == true ? "recent abuse" : nil
+                        ].compactMap { $0 }.joined(separator: " · "))
+                        .font(.caption)
+                        .foregroundStyle(.orange)
+                    }
                 }
 
                 Button {
@@ -36,6 +49,19 @@ struct GeckoNetworkToolsView: View {
                     Label("Refresh IP intelligence", systemImage: "arrow.clockwise")
                 }
                 .disabled(model.busy)
+            }
+
+            Section {
+                TextField("IPQS API key", text: $model.ipqsKey)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                Text("Stored locally in UserDefaults. Used only for the optional IPQS server reputation lookup.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            } header: {
+                Text("Server IP intelligence — optional")
+            } footer: {
+                Text("Kameleon carried IPQS fraud-score and proxy/VPN/Tor fields. Add your own ipqualityscore.com API key, then refresh the IP.")
             }
 
             Section {
