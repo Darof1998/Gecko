@@ -21,6 +21,10 @@ closed-source Kameleon app.
   - optional IPQS fraud-score / proxy / VPN / Tor lookup using your own API key
 - **Location**: GPS spoofing through CoreLocation's `CLSimulationManager`
 - **Device API**: Kameleon-style HTTP API on port 8080 (`/ping`, `/status`, `/spoof`, containers, GPS, `/ipintel`, `/ipintel/dns`, `/rotate/*`) with an in-app API-docs screen
+- **LARA-style remote API** on port **8765** ([HTTP_ENDPOINT.md](HTTP_ENDPOINT.md)) (`X-Gecko-Token`, from the newer Spoof LARA source): status/logs, one-tap camera control, dynamic JavaScriptCore kernel modules, settings, files, VFS and Keychain explorer, plus remote nuke/respring actions
+- **Deeper identity reset** from the newer LARA engine: installed-app discovery/custom targets, APN token capture/sweep/restore, TCC dump/probe, install fingerprints (birth times and `iTunesMetadata`), Safari/system containers, TCC cleanup and parallel verified resets
+- **TCC & APN tools** in the Tools tab: Dump APN, Dump Keychain, Probe TCC Read Access, Dump TCC Database and Purge APN
+- **Camera/kernel research upgrades**: one-tap frame capture, camring/proc-walk research modules and updated DarkSword/RemoteCall/VFS/IOReg code
 
 - File manager, MobileGestalt editor, font/tweak tools, JIT, OTA helpers and the
   rest of the LARA engine
