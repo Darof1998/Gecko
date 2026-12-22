@@ -4370,22 +4370,117 @@ final class ProfileEngine {
 
     private let tccPath = "/private/var/mobile/Library/TCC/TCC.db"
 
+    // TCC.db lives in a data-protected directory that Gecko cannot stat
+    // directly on some devices (stat fails with EPERM even after the sandbox
+    // escape). tccd can read it, so pull a read-only copy of TCC.db (+ WAL/SHM)
+    // through the tccd RemoteCall snapshot and materialize it in Gecko's own
+    // temporary directory, where SQLite can open it normally.
+    private enum TCCDSnapshotCopy {
+        case ready(dbPath: String, directory: String)
+        case absent
+        case failed
+    }
+
+    private func copyTCCDatabaseViaTCCD() -> TCCDSnapshotCopy {
+        var snapshot = rc_tcc_db_snapshot()
+        defer { rc_tcc_db_snapshot_free(&snapshot) }
+        guard snapshot.status == Int32(RC_TCC_PROBE_OK) else {
+            log("tcc: tccd RemoteCall snapshot failed status=\(snapshot.status)")
+            return .failed
+        }
+        if snapshot.db_file_status == Int32(RC_TCC_FILE_ABSENT) {
+            log("tcc: tccd reports TCC.db absent")
+            return .absent
+        }
+        guard snapshot.db_file_status == Int32(RC_TCC_FILE_OK),
+              let dbPointer = snapshot.db_data,
+              snapshot.db_bytes > 0 else {
+            log("tcc: tccd RemoteCall could not read TCC.db (file status=\(snapshot.db_file_status) errno=\(snapshot.db_errno))")
+            return .failed
+        }
+        // A WAL that exists but could not be read would hide recent rows.
+        guard snapshot.wal_file_status != Int32(RC_TCC_FILE_FAILED) else {
+            log("tcc: tccd RemoteCall could not read TCC.db-wal (errno=\(snapshot.wal_errno))");
+            return .failed
+        }
+
+        let directory = fm.temporaryDirectory
+            .appendingPathComponent("gecko-tcc-\(UUID().uuidString)", isDirectory: true)
+        do {
+            try fm.createDirectory(
+                at: directory,
+                withIntermediateDirectories: true,
+                attributes: [.posixPermissions: 0o700]
+            )
+            try Data(bytes: dbPointer, count: Int(snapshot.db_bytes))
+                .write(to: directory.appendingPathComponent("TCC.db"), options: .atomic)
+            if snapshot.wal_file_status == Int32(RC_TCC_FILE_OK),
+               snapshot.wal_bytes > 0,
+               let walPointer = snapshot.wal_data {
+                try Data(bytes: walPointer, count: Int(snapshot.wal_bytes))
+                    .write(to: directory.appendingPathComponent("TCC.db-wal"), options: .atomic)
+            }
+            if snapshot.shm_file_status == Int32(RC_TCC_FILE_OK),
+               snapshot.shm_bytes > 0,
+               let shmPointer = snapshot.shm_data {
+                try Data(bytes: shmPointer, count: Int(snapshot.shm_bytes))
+                    .write(to: directory.appendingPathComponent("TCC.db-shm"), options: .atomic)
+            }
+        } catch {
+            try? fm.removeItem(at: directory)
+            log("tcc: could not write the tccd snapshot locally: \(error.localizedDescription)")
+            return .failed
+        }
+        log("tcc: copied TCC.db through tccd RemoteCall (\(snapshot.db_bytes) byte(s), wal=\(snapshot.wal_file_status == Int32(RC_TCC_FILE_OK) ? snapshot.wal_bytes : 0) byte(s))")
+        return .ready(
+            dbPath: directory.appendingPathComponent("TCC.db").path,
+            directory: directory.path
+        )
+    }
+
     private func tccCaptureRows(_ keywords: [String]) -> [[String: Any]] {
         lastTCCOperationSucceeded = false
         var st = stat()
+        var databasePath = tccPath
+        var snapshotDirectory: String?
+        defer {
+            if let snapshotDirectory {
+                try? fm.removeItem(atPath: snapshotDirectory)
+            }
+        }
         guard stat(tccPath, &st) == 0 else {
             let code = errno
             if code == ENOENT || code == ENOTDIR {
                 lastTCCOperationSucceeded = true
                 log("tcc: TCC.db is absent")
-            } else {
-                log("tcc: TCC.db lookup failed errno=\(code); not treated as absence")
+                return []
             }
+            guard code == EPERM || code == EACCES else {
+                log("tcc: TCC.db lookup failed errno=\(code); not treated as absence")
+                return []
+            }
+            log("tcc: TCC.db lookup failed errno=\(code); reading it through tccd RemoteCall instead")
+            switch copyTCCDatabaseViaTCCD() {
+            case .ready(let dbPath, let directory):
+                databasePath = dbPath
+                snapshotDirectory = directory
+            case .absent:
+                lastTCCOperationSucceeded = true
+                return []
+            case .failed:
+                return []
+            }
+        }
+        if snapshotDirectory == nil {
+            guard vfs_make_accessible(tccPath, false) == 0 else { return [] }
+        }
+        var db: OpaquePointer?
+        let openRC = sqlite3_open_v2(databasePath, &db, SQLITE_OPEN_READONLY | SQLITE_OPEN_FULLMUTEX, nil)
+        guard openRC == SQLITE_OK, db != nil else {
+            log("tcc: sqlite open failed rc=\(openRC)\(snapshotDirectory == nil ? "" : " (tccd snapshot copy)")")
+            if db != nil { sqlite3_close(db) }
             return []
         }
-        guard vfs_make_accessible(tccPath, false) == 0 else { return [] }
-        var db: OpaquePointer?
-        guard sqlite3_open_v2(tccPath, &db, SQLITE_OPEN_READONLY | SQLITE_OPEN_FULLMUTEX, nil) == SQLITE_OK, db != nil else { return [] }
         sqlite3_busy_timeout(db, 8000)
         defer { sqlite3_close(db) }
         guard sqliteQuickCheck(db, label: "tcc capture") else { return [] }
@@ -4489,6 +4584,21 @@ final class ProfileEngine {
                     lastTCCOperationSucceeded = false
                 }
                 log("tcc: TCC.db absent — nothing to do")
+            } else if !resetAfterCapture && (code == EPERM || code == EACCES) {
+                // Direct access is denied; tccCaptureRows reads TCC.db through
+                // the tccd RemoteCall snapshot in that case.
+                log("tcc: TCC.db lookup failed errno=\(code); capturing through tccd RemoteCall")
+                let remoteRows = tccCaptureRows(keywords)
+                guard lastTCCOperationSucceeded else {
+                    log("tcc: capture through tccd RemoteCall failed")
+                    return 0
+                }
+                if let archive, !writeJSONArray(remoteRows, to: "\(archive)/tcc.json") {
+                    lastTCCOperationSucceeded = false
+                    return 0
+                }
+                log("tcc: captured \(remoteRows.count) row(s) through tccd RemoteCall, live database left intact")
+                return remoteRows.count
             } else {
                 lastTCCOperationSucceeded = false
                 log("tcc: TCC.db lookup failed errno=\(code); destructive reset refused")
@@ -4605,6 +4715,7 @@ final class ProfileEngine {
         }
         var st = stat()
         guard stat(tccPath, &st) == 0, vfs_make_accessible(tccPath, true) == 0 else {
+            log("tcc: restore refused — TCC.db is not directly writable (errno=\(errno)); tccd RemoteCall cannot insert archived rows")
             lastTCCOperationSucceeded = false
             return 0
         }
