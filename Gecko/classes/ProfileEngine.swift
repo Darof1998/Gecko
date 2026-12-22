@@ -4448,7 +4448,7 @@ final class ProfileEngine {
                 try? fm.removeItem(atPath: snapshotDirectory)
             }
         }
-        guard stat(tccPath, &st) == 0 else {
+        if stat(tccPath, &st) != 0 {
             let code = errno
             if code == ENOENT || code == ENOTDIR {
                 lastTCCOperationSucceeded = true
